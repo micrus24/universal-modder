@@ -125,6 +125,16 @@ Image recipes also take `--ckpt`, `--lora name:strength` (repeatable) and `--neg
   `um sprite pixelate in.png out.png --size 64x64 --colors 24`.
 - **`model3d` is shape only**, with a dense mesh (hundreds of thousands of triangles) and no texture. Decimate
   it in Blender, or render it to sprites with `um render3d`.
+- **`model3d` suits organic, irregular props** (a bollard, a tug, a rock), not hard-edged built shapes. For a
+  ship-to-shore crane SDXL drew a ship fused with cranes, for a ship a multi-view sheet, for a light mast a
+  cropped lattice; Hunyuan3D 2 made each one fused mesh (one held three ships and a backdrop) with nothing to
+  split into parts or scale to the game. A hull, crane, building or mast is quicker as a Blender script.
+- **Clean a `model3d` mesh in Blender before use.** Ask for one object, one view, on a plain background. The
+  concept's drop shadow and base plate come out as geometry: cut the bottom slice off (about 15 % of a
+  bollard's height) and keep the largest loose part. Collapse decimate stalls far above the asked face count
+  on these meshes (3.4k of 400, 49k of 6000), and repeating it or merging vertices first does not help; after
+  decimating, merge vertices on a grid of 1/40 to 1/80 of the shape's size (bollard 440 faces, tug 3113, with a
+  crisp low-poly facet look).
 - **`model3d` → sprites works end to end:** `um render3d drone.glb out/ --preset side --canvas 128 --length 110
   --engine eevee` renders the untextured Hunyuan3D mesh in about 20 s (grey clay look; texture it in Blender or
   paint the sprite afterwards). Blender is found on PATH, via `BLENDER=`, or in `Program Files\Blender Foundation`
