@@ -5,6 +5,7 @@
     um sprite fit in.png out.png --size 64x26           # trim + nearest-neighbour fit into a frame (pixel art)
     um sprite fit in.png out.png --size 38x34 --anchor bottom --smooth
     um sprite pixelate in.png out.png --size 32x32 --colors 16 --outline
+    um sprite pixelate in.png out.png --size 16x16 --palette game_palette.png   # exactly the game's colours
     um sprite palette in.png out.png --from ref.png     # snap colours to a game's palette
     um sprite sheet out.png f1.png f2.png ... --cols 4  # pack frames (grid); --vertical for a Terraria-style strip
     um sprite slice sheet.png outdir --frame 32x32      # split a sheet into frames
@@ -127,8 +128,10 @@ def fit(im, w: int, h: int, anchor: str = "center", smooth: bool = False, allow_
     return frame
 
 
-def pixelate(im, w: int, h: int, colors: int | None = 16, outline: tuple | None = None, alpha_thresh: int = 110):
-    """Area-average down to w x h (fit, keeps aspect), hard alpha, optional palette + 1px outline."""
+def pixelate(im, w: int, h: int, colors: int | None = 16, outline: tuple | None = None, alpha_thresh: int = 110,
+             palette: list | None = None):
+    """Area-average down to w x h (fit, keeps aspect), hard alpha, optional palette + 1px outline.
+    palette: snap every colour (outline included) to exactly these RGB colours instead of picking `colors`."""
     Image = _pil()
     im = trim(im)
     s = min(w / im.width, h / im.height)
@@ -143,11 +146,13 @@ def pixelate(im, w: int, h: int, colors: int | None = 16, outline: tuple | None 
     b[..., :3] = np.where(alpha > 0, b[..., :3] * 255.0 / np.maximum(alpha, 1), 0)
     small = Image.fromarray(b.clip(0, 255).astype(np.uint8), "RGBA")
     small = hard_alpha(small, alpha_thresh)
-    if colors:
+    if colors and not palette:
         rgb = small.convert("RGB").quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB")
         small = Image.merge("RGBA", (*rgb.split(), small.getchannel("A")))
     if outline:
         small = add_outline(small, outline)
+    if palette:
+        small = snap_palette(small, palette)
     frame = Image.new("RGBA", (w, h))
     frame.paste(small, ((w - small.width) // 2, (h - small.height) // 2), small)
     return frame
@@ -347,7 +352,8 @@ def main(a):
             im = hard_alpha(im)
     elif c == "pixelate":
         w, h = parse_size(a.size)
-        im = pixelate(im, w, h, a.colors or None, _color(a.outline_color) if a.outline else None)
+        pal = palette_from(load(a.palette), 1 << 24) if a.palette else None
+        im = pixelate(im, w, h, a.colors or None, _color(a.outline_color) if a.outline else None, palette=pal)
     elif c == "palette":
         im = snap_palette(im, palette_from(load(getattr(a, "from")), a.max_colors))
     elif c == "team-mask":
@@ -407,6 +413,7 @@ def register(sub):
     q.add_argument("--colors", type=int, default=16, help="0 = keep all colours")
     q.add_argument("--outline", action="store_true")
     q.add_argument("--outline-color", default="#141018")
+    q.add_argument("--palette", help="image whose colours are the palette (as `palette --from`); snaps to exactly those")
     q = cmd("palette", "snap colours to a reference sprite's palette")
     q.add_argument("--from", required=True)
     q.add_argument("--max-colors", type=int, default=64)

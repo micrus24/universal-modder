@@ -239,6 +239,66 @@ def test_rmbg_with_node_and_fallback(fake, tmp_path, monkeypatch):
         INFO["RMBG"] = node(["IMAGE", "MASK", "IMAGE"], {"image": ["IMAGE"], "model": [["RMBG-2.0", "BiRefNet"]]}, {"sensitivity": F})
 
 
+def test_sam3_snapshot_lookup(tmp_path, monkeypatch):
+    for k in ("UM_SAM3", "HF_HUB_CACHE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "empty"))
+    assert comfy.sam3_dir() is None
+    snap = tmp_path / "hf" / "hub" / "models--facebook--sam3" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}")
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    assert comfy.sam3_dir() == snap                                           # the HF cache
+    monkeypatch.setenv("UM_SAM3", str(snap.parents[1]))
+    assert comfy.sam3_dir() == snap                                           # a repo folder -> its snapshot
+    assert comfy.sam3_dir(str(tmp_path / "nowhere")) is None                  # an explicit folder is not second-guessed
+
+
+def test_rmbg_sam3_is_chosen_and_explains_what_is_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("UM_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(comfy, "_BASE", "http://127.0.0.1:9")                # no ComfyUI: SAM3 must not need it
+    src = sprite_png(tmp_path / "in.png")
+    with pytest.raises(SystemExit):
+        um("comfy", "rmbg", src, "--sam3", "robot", "--sam3-model", tmp_path / "nowhere", "--out", tmp_path)
+    assert "no SAM3 snapshot found" in capsys.readouterr().err
+    (tmp_path / "snap").mkdir()
+    (tmp_path / "snap" / "config.json").write_text("{}")
+    monkeypatch.setitem(sys.modules, "torch", None)                           # torch not installed
+    with pytest.raises(SystemExit):
+        um("comfy", "rmbg", src, "--sam3", "robot", "--sam3-model", tmp_path / "snap", "--out", tmp_path)
+    assert "torch is missing" in capsys.readouterr().err
+    seen = []
+    monkeypatch.setattr(comfy, "sam3_cut", lambda im, c, m, u: seen.append((c, m, u)) or Image.new("RGBA", (5, 7), (1, 2, 3, 255)))
+    um("comfy", "rmbg", src, "--sam3", "robot", "--sam3-all", "--out", tmp_path)
+    assert seen == [("robot", None, True)] and Image.open(tmp_path / "in_cut.png").size == (5, 7)
+    assert json.loads((tmp_path / "comfy_manifest.jsonl").read_text().splitlines()[-1])["backend"] == "sam3 'robot'"
+
+
+def test_sprite_recipe_cuts_out_with_sam3(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("UM_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(comfy, "sam3_cut", lambda im, c, m, u: Image.new("RGBA", (5, 7), (1, 2, 3, 255)))
+    um("comfy", "sprite", "red robot", "--name", "bot", "--sam3", "robot", "--out", tmp_path)
+    assert Image.open(tmp_path / "bot.png").size == (5, 7)
+
+
+def test_pixelate_snaps_to_a_palette(tmp_path):
+    src = tmp_path / "in.png"
+    im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    for i in range(8):
+        ImageDraw.Draw(im).rectangle((4 + i * 7, 4, 10 + i * 7, 60), fill=(30 * i, 255 - 30 * i, 90, 255))
+    im.save(src)
+    pal = [(20, 16, 24), (255, 0, 68), (99, 199, 77), (18, 78, 137)]
+    p = Image.new("RGB", (4, 1))
+    p.putdata(pal)
+    p.save(tmp_path / "pal.png")
+    um("comfy", "pixelate", src, "--size", "16x16", "--palette", tmp_path / "pal.png", "--outline", "--out", tmp_path)
+    um("sprite", "pixelate", src, tmp_path / "s.png", "--size", "16x16", "--palette", tmp_path / "pal.png")
+    for out in (tmp_path / "in_px.png", tmp_path / "s.png"):
+        px = [c for _, c in Image.open(out).convert("RGBA").getcolors(1 << 16)]
+        assert {c[3] for c in px} <= {0, 255}                                 # hard alpha kept
+        assert {c[:3] for c in px if c[3]} <= set(pal) and any(c[3] for c in px)
+
+
 @pytest.mark.parametrize("argv", [
     ["edit", "same robot, waving", "--ref", "{src}", "--n", "2"],
     ["upscale", "{src}", "--factor", "2"],

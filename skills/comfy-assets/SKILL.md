@@ -67,8 +67,8 @@ before downloading: the whole set is about 41 GB. Check free disk space first.
 | Concept / key art | `um comfy image "<prompt>" --aspect 16:9` | any SDXL/Flux checkpoint (SDXL preferred; `--ckpt`, `COMFY_CKPT`) |
 | Sprite, transparent | `um comfy sprite "<subject, view, style>" --name x` | same; generated on flat white, cut out locally (`x.png`, raw in `x_raw.png`) |
 | Variants / frames | `um comfy edit "<change>" --ref base.png --strength 0.5` | same (img2img: low strength keeps the design, high changes more) |
-| Background removal | `um comfy rmbg in.png` | ComfyUI-RMBG, BiRefNet or Inspyrenet node pack; else a local flood fill |
-| Pixel art | `um comfy pixelate in.png --size 48x48 --colors 24` | nothing (local) |
+| Background removal | `um comfy rmbg in.png [--sam3 "<concept>" [--sam3-all]]` | `--sam3`: a local `facebook/sam3` snapshot (`--sam3-model`, `UM_SAM3` or the HF cache; torch + transformers 5, no ComfyUI), also on `um comfy sprite`; else ComfyUI-RMBG, BiRefNet or Inspyrenet node pack; else a local flood fill |
+| Pixel art | `um comfy pixelate in.png --size 48x48 --colors 24` (or `--palette game_palette.png`: exactly its colours) | nothing (local) |
 | Upscale | `um comfy upscale in.png --factor 2` | an ESRGAN-style model in `models/upscale_models`; keeps alpha |
 | Seamless texture | `um comfy texture "mossy cobblestone"` | image checkpoint; tiled locally |
 | PBR maps | `um comfy pbr "rusted sheet metal" [--directx] [--metal 1]` | image checkpoint; maps derived locally (heuristic, Materialize-style) |
@@ -122,7 +122,13 @@ Image recipes also take `--ckpt`, `--lora name:strength` (repeatable) and `--neg
 - **SDXL ignores view directions** ("side view facing left" often comes out front-on). Add a pixel-art LoRA
   and check the result; for a fixed orientation, mirror or regenerate rather than fight the prompt.
 - **Sprites come out big** (about 1000 px). Scale once to the engine's frame:
-  `um sprite pixelate in.png out.png --size 64x64 --colors 24`.
+  `um sprite pixelate in.png out.png --size 64x64 --colors 24`. `--colors` picks its own colours; to land on
+  the game's palette pass `--palette palette.png` (an image of its colours) instead.
+- **The flood fill is unfit for a subject touching the border or on a gradient or shaded background:** it cut
+  away part of the subject in about 45 of 60 SDXL icon sources. Cut those out with `--sam3 "<concept>"`
+  (a plain noun such as "log" or "rocks"; `--sam3-all` keeps every instance of a pile).
+- **Check a cut-out's mask against the source before reducing it** (pixelate, palette): a missing limb or a
+  kept background patch is plain at full size and invisible at 16 px.
 - **`model3d` is shape only**, with a dense mesh (hundreds of thousands of triangles) and no texture. Decimate
   it in Blender, or render it to sprites with `um render3d`.
 - **`model3d` suits organic, irregular props** (a bollard, a tug, a rock), not hard-edged built shapes. For a

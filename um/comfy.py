@@ -9,8 +9,9 @@ Talks to ComfyUI's HTTP API. The server is found at COMFY_URL (env or .env), els
     um comfy image "key art: ..." --aspect 16:9
     um comfy sprite "a rusty scrap drone enemy, side view facing left, 16-bit pixel art" --name drone
     um comfy edit "same drone, rotors blurred" --ref assets/gen/drone.png --strength 0.5
-    um comfy rmbg in.png                      # needs a background-removal node pack (ComfyUI-RMBG, ...)
-    um comfy pixelate in.png --colors 24      # local, no ComfyUI needed
+    um comfy rmbg in.png                      # a background-removal node pack (ComfyUI-RMBG, ...), else a flood fill
+    um comfy rmbg in.png --sam3 "log"         # local SAM3 cuts out that concept (UM_SAM3 or the HF cache; torch)
+    um comfy pixelate in.png --colors 24      # local, no ComfyUI needed; --palette pal.png snaps to exactly its colours
     um comfy upscale in.png --factor 2        # any ESRGAN-style model in models/upscale_models
     um comfy texture "mossy cobblestone"      # generated, then made seamless locally
     um comfy pbr "rusted sheet metal"         # texture + basecolor/normal/roughness/metalness/height/ao maps
@@ -830,6 +831,75 @@ def apply_mask(src, mask):
     return out.crop(out.getbbox() or (0, 0, 1, 1))
 
 
+SAM3_HELP = ("SAM3 cut-outs need torch and transformers>=5 in the Python that runs um (e.g. `UM_NO_UV=1 um ...` with a "
+             "Python that has them) and a local facebook/sam3 snapshot: --sam3-model DIR, UM_SAM3, or the Hugging Face cache "
+             "(HF_HUB_CACHE, HF_HOME/hub, ~/.cache/huggingface/hub). Weights are never downloaded.")
+
+
+def sam3_dir(explicit: str | None = None) -> Path | None:
+    """The local facebook/sam3 snapshot: --sam3-model, else UM_SAM3, else the Hugging Face cache. A repo folder
+    (models--facebook--sam3) resolves to its newest snapshot with a config.json."""
+    hub = os.environ.get("HF_HUB_CACHE") or (Path(os.environ["HF_HOME"]) / "hub" if os.environ.get("HF_HOME") else
+                                             Path.home() / ".cache" / "huggingface" / "hub")
+    for d in (explicit,) if explicit else (os.environ.get("UM_SAM3"), Path(hub) / "models--facebook--sam3"):
+        if not d or not Path(d).is_dir():
+            continue
+        d = Path(d)
+        if (d / "config.json").exists():
+            return d
+        snaps = sorted((s for s in (d / "snapshots").glob("*") if (s / "config.json").exists()), key=lambda s: s.stat().st_mtime)
+        if snaps:
+            return snaps[-1]
+    return None
+
+
+_SAM3: dict = {}
+
+
+def _sam3(explicit: str | None = None):
+    d = sam3_dir(explicit)
+    if d is None:
+        die(f"no SAM3 snapshot found. {SAM3_HELP}")
+    if d not in _SAM3:
+        try:
+            import torch
+            from transformers import AutoTokenizer, Sam3Model
+        except ImportError as e:
+            die(f"SAM3 asked for but {e.name or e} is missing. {SAM3_HELP}")
+        _SAM3[d] = (torch, Sam3Model.from_pretrained(str(d), local_files_only=True).eval(),
+                    AutoTokenizer.from_pretrained(str(d), local_files_only=True))
+    return _SAM3[d]
+
+
+def sam3_cut(im, concept: str, model: str | None = None, union: bool = False):
+    """Cut out the `concept` (a text prompt, e.g. "log") with SAM3: the best-scoring instance, or with union every
+    instance. Returns the cropped RGBA cut-out, or None when SAM3 finds no such thing."""
+    np = need("numpy")
+    Image = _sprite()._pil()
+    torch, net, tok = _sam3(model)
+    rgb = im.convert("RGB")
+    # Sam3Processor's work by hand (its image processor needs torchvision): 1008 px bilinear, mean/std 0.5,
+    # text padded to 32 tokens; score = query sigmoid x presence, as in post_process_instance_segmentation.
+    x = np.asarray(rgb.resize((1008, 1008), Image.BILINEAR), dtype=np.float32) / 255.0
+    pixels = torch.from_numpy((x - 0.5) / 0.5).permute(2, 0, 1)[None]
+    text = tok([concept], return_tensors="pt", padding="max_length", max_length=32)
+    with torch.inference_mode():
+        o = net(pixel_values=pixels, input_ids=text["input_ids"], attention_mask=text["attention_mask"])
+    scores = o.pred_logits.sigmoid()[0]
+    if o.presence_logits is not None:
+        scores = scores * o.presence_logits.sigmoid()[0]
+    keep = scores > 0.3
+    if not keep.any():
+        return None
+    masks = torch.nn.functional.interpolate(o.pred_masks[:, keep].sigmoid(), size=(rgb.height, rgb.width),
+                                            mode="bilinear", align_corners=False)[0] > 0.5
+    m = (masks.any(0) if union else masks[int(scores[keep].argmax())]).numpy()
+    a = np.asarray(im.convert("RGBA")).copy()
+    a[..., 3] = np.minimum(a[..., 3], m.astype(np.uint8) * 255)
+    out = Image.fromarray(a, "RGBA")
+    return out.crop(out.getbbox() or (0, 0, 1, 1))
+
+
 def _flat(path: str) -> tuple[Path, str | None]:
     """Images with transparency go to ComfyUI flattened on white (LoadImage would keep junk RGB under alpha=0).
     Returns (file to upload, temp folder to delete afterwards or None)."""
@@ -924,7 +994,10 @@ def _post(r: str, files: list[str], v: dict, a, out: Path) -> list[str]:
         res = []
         for i, f in enumerate(files):       # same numbering as download(): name, name_2, ...
             dst = out / (f"{v['name']}.png" if i == 0 else f"{v['name']}_{i + 1}.png")
-            sp.cutout(sp.load(f)).save(dst)
+            cut = sam3_cut(sp.load(f), a.sam3, a.sam3_model, a.sam3_all) if a.sam3 else None
+            if a.sam3 and cut is None:
+                print(f"  [comfy] SAM3 found no {a.sam3!r} in {f}; using the flood fill", file=sys.stderr)
+            (cut or sp.cutout(sp.load(f))).save(dst)
             res.append(str(dst))
         return res + files
     if r in ("texture", "pbr"):
@@ -992,14 +1065,20 @@ def server_log(lines: int = 60, since: str = "") -> str:
 
 
 def _local_rmbg(a, out: Path) -> None:
-    """No background-removal node: border flood fill (works for flat backgrounds)."""
+    """With --sam3: SAM3 cuts out that concept. No background-removal node: border flood fill (flat backgrounds only)."""
     sp = _sprite()
     name = a.name or Path(a.image).stem + "_cut"
+    if a.sam3:
+        cut = sam3_cut(sp.load(a.image), a.sam3, a.sam3_model, a.sam3_all)
+        if cut is None:
+            die(f"SAM3 found no {a.sam3!r} in {a.image}; try another concept (e.g. a plainer noun) or --sam3-all")
+    else:
+        cut = sp.cutout(sp.load(a.image))
     out.mkdir(parents=True, exist_ok=True)
     dst = out / f"{name}.png"
-    sp.cutout(sp.load(a.image)).save(dst)
-    manifest(out, dict(t=time.strftime("%Y-%m-%dT%H:%M:%S"), recipe="rmbg", name=name, backend="local flood fill",
-                       input=a.image, files=[str(dst)]))
+    cut.save(dst)
+    manifest(out, dict(t=time.strftime("%Y-%m-%dT%H:%M:%S"), recipe="rmbg", name=name,
+                       backend=f"sam3 {a.sam3!r}" if a.sam3 else "local flood fill", input=a.image, files=[str(dst)]))
     print(dst)
 
 
@@ -1010,6 +1089,9 @@ def generate(r: str, a) -> list[str]:
     out = Path(a.out)
     sets = _kv(a.set)
     wfp = user_workflow(r, a.workflow)
+    if not wfp and r == "rmbg" and a.sam3:
+        _local_rmbg(a, out)
+        return []
     if not wfp and r == "rmbg":
         try:
             Graph(object_info()).first(*RMBG_NODES)
@@ -1100,7 +1182,8 @@ def cmd_pixelate(a):
     else:
         s = a.scale or max(im.width, im.height) / 64
         w, h = max(1, round(im.width / s)), max(1, round(im.height / s))
-    res = sp.pixelate(im, w, h, a.colors, (20, 16, 24, 255) if a.outline else None)
+    pal = sp.palette_from(sp.load(a.palette), 1 << 24) if a.palette else None
+    res = sp.pixelate(im, w, h, a.colors, (20, 16, 24, 255) if a.outline else None, palette=pal)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     dst = out / f"{a.name or Path(a.image).stem + '_px'}.png"
@@ -1144,6 +1227,10 @@ def cmd_check(a):
                 print(f"  {r:9} local     border flood fill only; for AI cut-outs: {DOCS['rmbg']}")
             else:
                 print(f"  {r:9} missing   {e}")
+        if r == "rmbg":
+            d = sam3_dir()
+            print(f"  {'':9} sam3      " + (f"--sam3 CONCEPT with {d} (needs torch + transformers)" if d else
+                                             "no local facebook/sam3 snapshot (--sam3-model, UM_SAM3 or the HF cache)"))
     print(f"  {'pixelate':9} ok        local (no ComfyUI needed)")
     eng = tts_engines(info)
     if eng:
@@ -1316,21 +1403,28 @@ def register(sub):
         q.set_defaults(func=func)
         return q
 
+    def sam3_args(q):
+        q.add_argument("--sam3", metavar="CONCEPT", help="cut out this concept with a local SAM3 (e.g. \"log\"; no ComfyUI node needed)")
+        q.add_argument("--sam3-model", metavar="DIR", help="SAM3 snapshot folder (default UM_SAM3, then the Hugging Face cache)")
+        q.add_argument("--sam3-all", action="store_true", help="keep every instance SAM3 finds (a pile of rocks), not only the best")
+
     q = recipe("image", "text -> image (SDXL / Flux / any checkpoint)", "prompt", sd=True)
     q.add_argument("--aspect", default="1:1", help="e.g. 1:1, 16:9, 3:4, 21:9")
     q.add_argument("--n", type=int, default=1)
     q = recipe("sprite", "text -> sprite on a flat background, cut out locally", "prompt", sd=True)
     q.add_argument("--aspect", default="1:1")
     q.add_argument("--n", type=int, default=1)
+    sam3_args(q)
     q = recipe("edit", "img2img variants of a reference (strength = how much changes)", "prompt", sd=True)
     q.add_argument("--ref", action="append", required=True, help="reference image (only the first is used by the built-in workflow)")
     q.add_argument("--strength", type=float, default=0.55, help="denoise 0-1 (default 0.55)")
     q.add_argument("--n", type=int, default=1)
-    recipe("rmbg", "remove the background (RMBG/BiRefNet node pack, else local flood fill)", "image")
+    sam3_args(recipe("rmbg", "remove the background (--sam3 CONCEPT, else RMBG/BiRefNet node pack, else local flood fill)", "image"))
     q = recipe("pixelate", "image -> grid-snapped pixel art (local)", "image", func=cmd_pixelate)
     q.add_argument("--size", help="target WxH (default: longest side 64)")
     q.add_argument("--scale", type=float, help="source pixels per output pixel")
     q.add_argument("--colors", type=int, default=32)
+    q.add_argument("--palette", help="image whose colours are the palette (as `um sprite palette --from`); snaps to exactly those")
     q.add_argument("--outline", action="store_true")
     q = recipe("upscale", "upscale with an ESRGAN-style model (keeps alpha)", "image")
     q.add_argument("--factor", type=float, default=2)
