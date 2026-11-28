@@ -272,6 +272,15 @@ def test_rmbg_sam3_is_chosen_and_explains_what_is_missing(tmp_path, monkeypatch,
     um("comfy", "rmbg", src, "--sam3", "robot", "--sam3-all", "--out", tmp_path)
     assert seen == [("robot", None, True)] and Image.open(tmp_path / "in_cut.png").size == (5, 7)
     assert json.loads((tmp_path / "comfy_manifest.jsonl").read_text().splitlines()[-1])["backend"] == "sam3 'robot'"
+    # several images in one call (one model load): each gets its own cut-out, one without the concept is skipped
+    two, three = sprite_png(tmp_path / "two.png"), sprite_png(tmp_path / "three.png")
+    cuts = iter([Image.new("RGBA", (3, 3), (1, 2, 3, 255)), None, Image.new("RGBA", (4, 4), (1, 2, 3, 255))])
+    monkeypatch.setattr(comfy, "sam3_cut", lambda im, c, m, u: next(cuts))
+    um("comfy", "rmbg", src, two, three, "--sam3", "robot", "--out", tmp_path / "many")
+    assert sorted(f.name for f in (tmp_path / "many").glob("*.png")) == ["in_cut.png", "three_cut.png"]
+    assert "found no 'robot'" in capsys.readouterr().err
+    with pytest.raises(SystemExit):                                           # without --sam3: one image only
+        um("comfy", "rmbg", src, two, "--out", tmp_path / "many")
 
 
 def test_sprite_recipe_cuts_out_with_sam3(fake, tmp_path, monkeypatch):

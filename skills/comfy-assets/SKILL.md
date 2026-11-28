@@ -67,7 +67,7 @@ before downloading: the whole set is about 41 GB. Check free disk space first.
 | Concept / key art | `um comfy image "<prompt>" --aspect 16:9` | any SDXL/Flux checkpoint (SDXL preferred; `--ckpt`, `COMFY_CKPT`) |
 | Sprite, transparent | `um comfy sprite "<subject, view, style>" --name x` | same; generated on flat white, cut out locally (`x.png`, raw in `x_raw.png`) |
 | Variants / frames | `um comfy edit "<change>" --ref base.png --strength 0.5` | same (img2img: low strength keeps the design, high changes more) |
-| Background removal | `um comfy rmbg in.png [--sam3 "<concept>" [--sam3-all]]` | `--sam3`: a local `facebook/sam3` snapshot (`--sam3-model`, `UM_SAM3` or the HF cache; torch + transformers 5, no ComfyUI), also on `um comfy sprite`; else ComfyUI-RMBG, BiRefNet or Inspyrenet node pack; else a local flood fill |
+| Background removal | `um comfy rmbg in.png [more.png ...] [--sam3 "<concept>" [--sam3-all]]` | `--sam3`: a local `facebook/sam3` snapshot (`--sam3-model`, `UM_SAM3` or the HF cache; torch + transformers 5, no ComfyUI; on the GPU when torch has CUDA, about 1.3 s an image on an RTX 3060 against 12.5 s on the CPU, plus about 20 s to load the model, so pass every image in one call), also on `um comfy sprite`; else ComfyUI-RMBG, BiRefNet or Inspyrenet node pack; else a local flood fill |
 | Pixel art | `um comfy pixelate in.png --size 48x48 --colors 24` (or `--palette game_palette.png`: exactly its colours) | nothing (local) |
 | Upscale | `um comfy upscale in.png --factor 2` | an ESRGAN-style model in `models/upscale_models`; keeps alpha |
 | Seamless texture | `um comfy texture "mossy cobblestone"` | image checkpoint; tiled locally |

@@ -10,7 +10,8 @@ Talks to ComfyUI's HTTP API. The server is found at COMFY_URL (env or .env), els
     um comfy sprite "a rusty scrap drone enemy, side view facing left, 16-bit pixel art" --name drone
     um comfy edit "same drone, rotors blurred" --ref assets/gen/drone.png --strength 0.5
     um comfy rmbg in.png                      # a background-removal node pack (ComfyUI-RMBG, ...), else a flood fill
-    um comfy rmbg in.png --sam3 "log"         # local SAM3 cuts out that concept (UM_SAM3 or the HF cache; torch)
+    um comfy rmbg in.png --sam3 "log"         # local SAM3 cuts out that concept (UM_SAM3 or the HF cache; torch, GPU if it has CUDA)
+    um comfy rmbg a.png b.png c.png --sam3 "log"   # several images, the model loaded once
     um comfy pixelate in.png --colors 24      # local, no ComfyUI needed; --palette pal.png snaps to exactly its colours
     um comfy upscale in.png --factor 2        # any ESRGAN-style model in models/upscale_models
     um comfy texture "mossy cobblestone"      # generated, then made seamless locally
@@ -866,7 +867,8 @@ def _sam3(explicit: str | None = None):
             from transformers import AutoTokenizer, Sam3Model
         except ImportError as e:
             die(f"SAM3 asked for but {e.name or e} is missing. {SAM3_HELP}")
-        _SAM3[d] = (torch, Sam3Model.from_pretrained(str(d), local_files_only=True).eval(),
+        dev = "cuda" if torch.cuda.is_available() else "cpu"   # about 10x faster on the GPU; the masks are the same
+        _SAM3[d] = (torch, Sam3Model.from_pretrained(str(d), local_files_only=True).eval().to(dev),
                     AutoTokenizer.from_pretrained(str(d), local_files_only=True))
     return _SAM3[d]
 
@@ -881,8 +883,9 @@ def sam3_cut(im, concept: str, model: str | None = None, union: bool = False):
     # Sam3Processor's work by hand (its image processor needs torchvision): 1008 px bilinear, mean/std 0.5,
     # text padded to 32 tokens; score = query sigmoid x presence, as in post_process_instance_segmentation.
     x = np.asarray(rgb.resize((1008, 1008), Image.BILINEAR), dtype=np.float32) / 255.0
-    pixels = torch.from_numpy((x - 0.5) / 0.5).permute(2, 0, 1)[None]
-    text = tok([concept], return_tensors="pt", padding="max_length", max_length=32)
+    dev = next(net.parameters()).device
+    pixels = torch.from_numpy((x - 0.5) / 0.5).permute(2, 0, 1)[None].to(dev)
+    text = tok([concept], return_tensors="pt", padding="max_length", max_length=32).to(dev)
     with torch.inference_mode():
         o = net(pixel_values=pixels, input_ids=text["input_ids"], attention_mask=text["attention_mask"])
     scores = o.pred_logits.sigmoid()[0]
@@ -893,7 +896,7 @@ def sam3_cut(im, concept: str, model: str | None = None, union: bool = False):
         return None
     masks = torch.nn.functional.interpolate(o.pred_masks[:, keep].sigmoid(), size=(rgb.height, rgb.width),
                                             mode="bilinear", align_corners=False)[0] > 0.5
-    m = (masks.any(0) if union else masks[int(scores[keep].argmax())]).numpy()
+    m = (masks.any(0) if union else masks[int(scores[keep].argmax())]).cpu().numpy()
     a = np.asarray(im.convert("RGBA")).copy()
     a[..., 3] = np.minimum(a[..., 3], m.astype(np.uint8) * 255)
     out = Image.fromarray(a, "RGBA")
@@ -1067,19 +1070,27 @@ def server_log(lines: int = 60, since: str = "") -> str:
 def _local_rmbg(a, out: Path) -> None:
     """With --sam3: SAM3 cuts out that concept. No background-removal node: border flood fill (flat backgrounds only)."""
     sp = _sprite()
-    name = a.name or Path(a.image).stem + "_cut"
-    if a.sam3:
-        cut = sam3_cut(sp.load(a.image), a.sam3, a.sam3_model, a.sam3_all)
-        if cut is None:
-            die(f"SAM3 found no {a.sam3!r} in {a.image}; try another concept (e.g. a plainer noun) or --sam3-all")
-    else:
-        cut = sp.cutout(sp.load(a.image))
+    images = [a.image, *a.more]         # several images: SAM3 is loaded once for all of them
+    if a.name and a.more:
+        die("--name names one output; leave it out with several images (each becomes <stem>_cut.png)")
     out.mkdir(parents=True, exist_ok=True)
-    dst = out / f"{name}.png"
-    cut.save(dst)
-    manifest(out, dict(t=time.strftime("%Y-%m-%dT%H:%M:%S"), recipe="rmbg", name=name,
-                       backend=f"sam3 {a.sam3!r}" if a.sam3 else "local flood fill", input=a.image, files=[str(dst)]))
-    print(dst)
+    for image in images:
+        name = a.name or Path(image).stem + "_cut"
+        if a.sam3:
+            cut = sam3_cut(sp.load(image), a.sam3, a.sam3_model, a.sam3_all)
+            if cut is None:
+                msg = f"SAM3 found no {a.sam3!r} in {image}; try another concept (e.g. a plainer noun) or --sam3-all"
+                if not a.more:
+                    die(msg)
+                print(f"  [comfy] {msg}", file=sys.stderr)
+                continue
+        else:
+            cut = sp.cutout(sp.load(image))
+        dst = out / f"{name}.png"
+        cut.save(dst)
+        manifest(out, dict(t=time.strftime("%Y-%m-%dT%H:%M:%S"), recipe="rmbg", name=name,
+                           backend=f"sam3 {a.sam3!r}" if a.sam3 else "local flood fill", input=image, files=[str(dst)]))
+        print(dst)
 
 
 def generate(r: str, a) -> list[str]:
@@ -1092,6 +1103,8 @@ def generate(r: str, a) -> list[str]:
     if not wfp and r == "rmbg" and a.sam3:
         _local_rmbg(a, out)
         return []
+    if r == "rmbg" and a.more:
+        die("several images need --sam3 (one model load for all); the node-pack and flood-fill routes take one image")
     if not wfp and r == "rmbg":
         try:
             Graph(object_info()).first(*RMBG_NODES)
@@ -1419,7 +1432,9 @@ def register(sub):
     q.add_argument("--ref", action="append", required=True, help="reference image (only the first is used by the built-in workflow)")
     q.add_argument("--strength", type=float, default=0.55, help="denoise 0-1 (default 0.55)")
     q.add_argument("--n", type=int, default=1)
-    sam3_args(recipe("rmbg", "remove the background (--sam3 CONCEPT, else RMBG/BiRefNet node pack, else local flood fill)", "image"))
+    q = recipe("rmbg", "remove the background (--sam3 CONCEPT, else RMBG/BiRefNet node pack, else local flood fill)", "image")
+    q.add_argument("more", nargs="*", help="further images, with --sam3 only (the model is loaded once for all)")
+    sam3_args(q)
     q = recipe("pixelate", "image -> grid-snapped pixel art (local)", "image", func=cmd_pixelate)
     q.add_argument("--size", help="target WxH (default: longest side 64)")
     q.add_argument("--scale", type=float, help="source pixels per output pixel")
