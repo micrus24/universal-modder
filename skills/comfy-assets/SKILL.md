@@ -138,10 +138,13 @@ Image recipes also take `--ckpt`, `--lora name:strength` (repeatable) and `--neg
   cut-out) is left as it is: cut it out first (`um comfy rmbg --sam3`).
 - **`model3d` is shape only**, with a dense mesh (hundreds of thousands of triangles) and no texture. Decimate
   it in Blender, or render it to sprites with `um render3d`.
-- **`model3d` suits organic, irregular props** (a bollard, a tug, a rock), not hard-edged built shapes. For a
-  ship-to-shore crane SDXL drew a ship fused with cranes, for a ship a multi-view sheet, for a light mast a
-  cropped lattice; Hunyuan3D 2 made each one fused mesh (one held three ships and a backdrop) with nothing to
-  split into parts or scale to the game. A hull, crane, building or mast is quicker as a Blender script.
+- **`model3d` needs one clean object in the image, and suits organic, irregular props best** (a bollard, a tug,
+  a rock). It fails when the concept is not one object: for a ship-to-shore crane SDXL drew a ship fused with
+  cranes, for a ship a multi-view sheet, for a light mast a cropped lattice, and Hunyuan3D 2 made each one fused
+  mesh (one held three ships and a backdrop) with nothing to split into parts or scale to the game. One
+  hard-edged object can work: a fishing boat cut out with `--sam3` came out with a usable hull, wheelhouse and
+  mast. A shape that must match the game's numbers (a hull sized to the physics, a crane, a building on the
+  grid) is still quicker and exact as a Blender script.
 - **Clean a `model3d` mesh in Blender before use.** Ask for one object, one view, on a plain background. The
   concept's drop shadow and base plate come out as geometry: cut the bottom slice off (about 15 % of a
   bollard's height) and keep the largest loose part. Collapse decimate stalls far above the asked face count
