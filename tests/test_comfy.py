@@ -618,3 +618,12 @@ def test_start_runs_the_command_and_stop_ends_only_its_own_server(tmp_path, monk
             break
         __import__("time").sleep(0.25)
     assert not comfy._up(f"http://127.0.0.1:{port}")
+
+
+def test_model3d_skips_the_multi_view_checkpoint():
+    # "hunyuan3d-dit-v2-mv" sorts before "hunyuan3d-dit-v2": one image must not go to the four-view model
+    info = {**INFO, "ImageOnlyCheckpointLoader": node(["MODEL", "CLIP_VISION", "VAE"], {"ckpt_name": [
+        ["hunyuan3d-dit-v2-mv_fp16.safetensors", "hunyuan3d-dit-v2_fp16.safetensors"]]})}
+    g = comfy.Graph(info, {"x.png"})
+    comfy.b_model3d(g, dict(image="x.png", seed=1, prefix="um/x"))
+    assert g.models == ["hunyuan3d-dit-v2_fp16.safetensors"]

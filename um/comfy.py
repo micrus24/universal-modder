@@ -580,7 +580,8 @@ def b_upscale(g: Graph, v: dict):
 
 def b_model3d(g: Graph, v: dict):
     g.require("Hunyuan3Dv2Conditioning", "EmptyLatentHunyuan3Dv2", "VAEDecodeHunyuan3D", "SaveGLB", hint=DOCS["model3d"])
-    ck = g.pick("ImageOnlyCheckpointLoader", "ckpt_name", v.get("ckpt"), ("hunyuan3d",), what="Hunyuan3D checkpoint", hint=DOCS["model3d"])
+    ck = g.pick("ImageOnlyCheckpointLoader", "ckpt_name", v.get("ckpt"), ("hunyuan3d",), exclude=("-mv",),   # the multi-view model wants four views
+               what="Hunyuan3D checkpoint", hint=DOCS["model3d"])
     c = g.add("ImageOnlyCheckpointLoader", ckpt_name=ck)
     enc = g.add("CLIPVisionEncode", c["CLIP_VISION"], g.add("LoadImage", image=v["image"])["IMAGE"])["CLIP_VISION_OUTPUT"]
     cond = g.add("Hunyuan3Dv2Conditioning", enc)
