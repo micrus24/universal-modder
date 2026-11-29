@@ -72,7 +72,7 @@ before downloading: the whole set is about 41 GB. Check free disk space first.
 | Upscale | `um comfy upscale in.png --factor 2` | an ESRGAN-style model in `models/upscale_models`; keeps alpha |
 | Seamless texture | `um comfy texture "mossy cobblestone"` | image checkpoint; tiled locally |
 | PBR maps | `um comfy pbr "rusted sheet metal" [--directx] [--metal 1]` | image checkpoint; maps derived locally (heuristic, Materialize-style) |
-| Image → 3D (GLB) | `um comfy model3d concept.png` | Hunyuan3D 2 (core nodes). **Shape only, no texture.** |
+| Image → 3D (GLB) | `um comfy model3d concept.png [--keep-thin] [--octree 384]` | Hunyuan3D 2 (core nodes). **Shape only, no texture.** A cut-out goes in without its thin parts (ropes, wires, aerials) unless `--keep-thin` |
 | Auto-rig | `um rig char.glb out.glb` (Blender Rigify, humanoids) | not ComfyUI: `um comfy rig` only runs your own `--workflow` |
 | Sound effect | `um comfy sfx "laser shot, punchy" --seconds 1.5` | Stable Audio Open 1.0 + t5_base (≤ 47 s) |
 | Music | `um comfy music "boss battle, chiptune, 150 bpm" --seconds 90` | ACE-Step (falls back to Stable Audio Open) |
@@ -129,6 +129,13 @@ Image recipes also take `--ckpt`, `--lora name:strength` (repeatable) and `--neg
   (a plain noun such as "log" or "rocks"; `--sam3-all` keeps every instance of a pile).
 - **Check a cut-out's mask against the source before reducing it** (pixelate, palette): a missing limb or a
   kept background patch is plain at full size and invisible at 16 px.
+- **`model3d` drops the thin parts of a cut-out** (anything thinner than about 1/72 of its longest side, and stray
+  specks) before the image goes in, because they come out as lumpy or broken rods. Measured on a fishing boat with
+  rigging: without them the mesh is clean in the same 100 s; `--octree 384` (233 s, 0.8 M triangles) and `512`
+  (455 s, 1.4 M) only thin the lumps; a 30-step concept image did not help; four views from Qwen-Image-Edit into
+  the multi-view checkpoint gave a cleaner deck and stern for 13 more minutes, with other hull proportions. Model
+  ropes and aerials in Blender, or pass `--keep-thin` when the thin part is the subject. An opaque image (no
+  cut-out) is left as it is: cut it out first (`um comfy rmbg --sam3`).
 - **`model3d` is shape only**, with a dense mesh (hundreds of thousands of triangles) and no texture. Decimate
   it in Blender, or render it to sprites with `um render3d`.
 - **`model3d` suits organic, irregular props** (a bollard, a tug, a rock), not hard-edged built shapes. For a

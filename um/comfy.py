@@ -16,7 +16,7 @@ Talks to ComfyUI's HTTP API. The server is found at COMFY_URL (env or .env), els
     um comfy upscale in.png --factor 2        # any ESRGAN-style model in models/upscale_models
     um comfy texture "mossy cobblestone"      # generated, then made seamless locally
     um comfy pbr "rusted sheet metal"         # texture + basecolor/normal/roughness/metalness/height/ao maps
-    um comfy model3d concept.png              # Hunyuan3D 2 -> GLB (shape only, untextured)
+    um comfy model3d concept.png              # Hunyuan3D 2 -> GLB (shape only, untextured; a cut-out loses its thin parts, --keep-thin)
     um comfy rig character.glb --workflow unirig_api.json   # no built-in rigger: bring a workflow
     um comfy sfx "laser rifle shot, sci-fi, punchy" --seconds 1.5   # Stable Audio Open
     um comfy music "tense boss battle, chiptune, 140 bpm" --seconds 60   # ACE-Step (falls back to Stable Audio)
@@ -904,13 +904,35 @@ def sam3_cut(im, concept: str, model: str | None = None, union: bool = False):
     return out.crop(out.getbbox() or (0, 0, 1, 1))
 
 
-def _flat(path: str) -> tuple[Path, str | None]:
-    """Images with transparency go to ComfyUI flattened on white (LoadImage would keep junk RGB under alpha=0).
-    Returns (file to upload, temp folder to delete afterwards or None)."""
+def no_thin(im):
+    """A cut-out without its thin parts (ropes, wires, aerials) and stray specks: image-to-3D turns anything thinner
+    than a voxel into lumpy or broken rods. Alpha opening about 1/72 of the longest side wide, then the main part only."""
+    from PIL import ImageDraw, ImageFilter
+    Image = _sprite()._pil()
+    a = im.getchannel("A").point(lambda v: 255 if v > 127 else 0)
+    k = max(3, round(max(im.size) / 72) | 1)
+    core = a.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k))
+    small = core.resize((32, 32), Image.BOX)                      # its densest cell is inside the main part
+    i = max(range(32 * 32), key=small.tobytes().__getitem__)
+    seed = (int((i % 32 + 0.5) * im.width / 32), int((i // 32 + 0.5) * im.height / 32))
+    if core.getpixel(seed) == 255:
+        ImageDraw.floodfill(core, seed, 128)
+        core = core.point(lambda v: 255 if v == 128 else 0)
+    out = im.copy()
+    out.putalpha(Image.composite(im.getchannel("A"), Image.new("L", im.size, 0), core))
+    return out
+
+
+def _flat(path: str, thin: bool = True) -> tuple[Path, str | None]:
+    """Images with transparency go to ComfyUI flattened on white (LoadImage would keep junk RGB under alpha=0);
+    with thin=False without their thin parts first (no_thin). Returns (file to upload, temp folder to delete
+    afterwards or None)."""
     sp = _sprite()
     im = sp.load(path)
     if im.getextrema()[3][0] == 255:
         return Path(path), None
+    if not thin:
+        im = no_thin(im)
     Image = sp._pil()
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     bg.alpha_composite(im)
@@ -978,7 +1000,8 @@ def _prep(r: str, a, dry: bool = False) -> dict:
         if dry:
             v[key] = "dry.png"
         else:
-            send, tmp = _flat(src) if r in ("edit", "model3d", "video") else (Path(src), None)
+            send, tmp = (_flat(src, thin=r != "model3d" or bool(g("keep_thin"))) if r in ("edit", "model3d", "video")
+                         else (Path(src), None))
             try:
                 v[key] = upload(send)
             finally:
@@ -1454,6 +1477,8 @@ def register(sub):
     q = recipe("model3d", "image -> 3D mesh GLB (Hunyuan3D 2, untextured)", "image")
     q.add_argument("--ckpt", help="Hunyuan3D checkpoint (substring ok)")
     q.add_argument("--octree", type=int, default=256, help="mesh resolution (256-512)")
+    q.add_argument("--keep-thin", action="store_true",
+                   help="keep the thin parts of a cut-out (ropes, wires, aerials); by default they are removed, as they come out lumpy or broken")
     recipe("rig", "auto-rig a model: needs --workflow (no built-in rigger in ComfyUI)", "model_file")
     q = recipe("sfx", "sound effect (Stable Audio Open, <= 47 s)", "prompt")
     q.add_argument("--seconds", type=float, default=3.0)

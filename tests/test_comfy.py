@@ -627,3 +627,19 @@ def test_model3d_skips_the_multi_view_checkpoint():
     g = comfy.Graph(info, {"x.png"})
     comfy.b_model3d(g, dict(image="x.png", seed=1, prefix="um/x"))
     assert g.models == ["hunyuan3d-dit-v2_fp16.safetensors"]
+
+
+def test_model3d_input_loses_thin_parts_unless_kept(tmp_path):
+    # image-to-3D turns a rope into a lumpy or broken rod: a cut-out goes in without its thin parts and specks
+    im = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rectangle((40, 100, 160, 180), fill=(200, 30, 30, 255))                 # the body
+    d.line((100, 100, 100, 10), fill=(90, 60, 30, 255), width=1)              # a rope
+    d.rectangle((5, 5, 8, 8), fill=(255, 255, 255, 255))                      # a speck
+    cut = comfy.no_thin(im)
+    assert cut.getpixel((100, 140))[3] == 255 and cut.getpixel((100, 40))[3] == 0 and cut.getpixel((6, 6))[3] == 0
+    src = tmp_path / "boat.png"
+    im.save(src)
+    for thin, rope in ((False, (255, 255, 255)), (True, (90, 60, 30))):       # default: gone; --keep-thin: still there
+        p, tmp = comfy._flat(str(src), thin=thin)
+        assert Image.open(p).convert("RGB").getpixel((100, 40)) == rope
